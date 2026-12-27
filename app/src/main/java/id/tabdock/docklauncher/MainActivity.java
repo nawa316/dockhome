@@ -1,6 +1,7 @@
 package id.tabdock.docklauncher;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -10,10 +11,15 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
@@ -58,6 +64,7 @@ public class MainActivity extends Activity {
     private final Set<String> pinnedPackages = new HashSet<>();
 
     private TextView tvClock, tvDate, tvBattPct, tvBattStatus, tvBattMeta;
+    private TextView tvBarNet, tvBarFlags, tvBarCenter, tvBarTemp, tvBarBatt;
     private Button btnAwake, btnDim;
     private GridView pinnedGrid, drawerGrid;
     private AppGridAdapter pinnedAdapter, drawerAdapter;
@@ -71,6 +78,7 @@ public class MainActivity extends Activity {
 
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
     private final SimpleDateFormat dateFmt = new SimpleDateFormat("EEEE, d MMM yyyy", new Locale("id", "ID"));
+    private final SimpleDateFormat shortDateFmt = new SimpleDateFormat("EEE, d MMM", new Locale("id", "ID"));
 
     private final Runnable clockAndBatteryTicker = new Runnable() {
         @Override
@@ -91,6 +99,7 @@ public class MainActivity extends Activity {
         loadPinned();
         buildUi();
         applyDockWindowFlags();
+        hideSystemStatusBar();
         updateClockAndBattery();
     }
 
@@ -100,8 +109,28 @@ public class MainActivity extends Activity {
         loadApps();
         refreshPinnedGrid();
         applyDockWindowFlags();
+        hideSystemStatusBar();
         handler.removeCallbacks(clockAndBatteryTicker);
         handler.post(clockAndBatteryTicker);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            hideSystemStatusBar();
+        }
+    }
+
+    private void hideSystemStatusBar() {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        View decor = getWindow().getDecorView();
+        decor.setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        );
     }
 
     @Override
@@ -116,6 +145,7 @@ public class MainActivity extends Activity {
         boolean wasDrawerOpen = drawerOverlay != null && drawerOverlay.getVisibility() == View.VISIBLE;
         buildUi();
         applyDockWindowFlags();
+        hideSystemStatusBar();
         updateClockAndBattery();
         if (wasDrawerOpen && drawerOverlay != null) {
             drawerOverlay.setVisibility(View.VISIBLE);
@@ -199,9 +229,76 @@ public class MainActivity extends Activity {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.parseColor("#070D19"));
 
+        LinearLayout rootCol = new LinearLayout(this);
+        rootCol.setOrientation(LinearLayout.VERTICAL);
+
+        // CUSTOM TOP STATUS BAR
+        LinearLayout statusBar = new LinearLayout(this);
+        statusBar.setOrientation(LinearLayout.HORIZONTAL);
+        statusBar.setGravity(Gravity.CENTER_VERTICAL);
+        statusBar.setBackgroundColor(Color.parseColor("#0D1526"));
+        statusBar.setPadding(dp(16), dp(6), dp(16), dp(6));
+
+        tvBarNet = new TextView(this);
+        tvBarNet.setText("Wi-Fi");
+        tvBarNet.setTextColor(Color.parseColor("#CBD5E1"));
+        tvBarNet.setTextSize(12);
+        tvBarNet.setTypeface(null, Typeface.BOLD);
+        tvBarNet.setOnClickListener(v -> {
+            try { startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)); } catch (Exception ignored) {}
+        });
+        statusBar.addView(tvBarNet);
+
+        tvBarFlags = new TextView(this);
+        tvBarFlags.setText("  •  AWAKE");
+        tvBarFlags.setTextColor(Color.parseColor("#10B981"));
+        tvBarFlags.setTextSize(11);
+        statusBar.addView(tvBarFlags);
+
+        tvBarCenter = new TextView(this);
+        tvBarCenter.setText("00:00");
+        tvBarCenter.setTextColor(Color.parseColor("#94A3B8"));
+        tvBarCenter.setTextSize(12);
+        tvBarCenter.setGravity(Gravity.CENTER);
+        statusBar.addView(tvBarCenter, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        tvBarTemp = new TextView(this);
+        tvBarTemp.setText("--°C");
+        tvBarTemp.setTextColor(Color.parseColor("#94A3B8"));
+        tvBarTemp.setTextSize(12);
+        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btLp.rightMargin = dp(12);
+        statusBar.addView(tvBarTemp, btLp);
+
+        tvBarBatt = new TextView(this);
+        tvBarBatt.setText("--%");
+        tvBarBatt.setTextColor(Color.parseColor("#10B981"));
+        tvBarBatt.setTextSize(12);
+        tvBarBatt.setTypeface(null, Typeface.BOLD);
+        tvBarBatt.setPadding(dp(8), dp(2), dp(8), dp(2));
+        tvBarBatt.setBackground(cardBg(Color.parseColor("#1E293B"), 8));
+        tvBarBatt.setOnClickListener(v -> launchPackage(BATTGUARD_PKG));
+        statusBar.addView(tvBarBatt);
+
+        TextView btnSettingsIcon = new TextView(this);
+        btnSettingsIcon.setText("⚙");
+        btnSettingsIcon.setTextColor(Color.parseColor("#94A3B8"));
+        btnSettingsIcon.setTextSize(15);
+        btnSettingsIcon.setPadding(dp(10), 0, dp(2), 0);
+        btnSettingsIcon.setOnClickListener(v -> {
+            try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (Exception ignored) {}
+        });
+        statusBar.addView(btnSettingsIcon);
+
+        rootCol.addView(statusBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)));
+
+        View barDivider = new View(this);
+        barDivider.setBackgroundColor(Color.parseColor("#1E293B"));
+        rootCol.addView(barDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
         LinearLayout main = new LinearLayout(this);
         main.setOrientation(isLand ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        main.setPadding(dp(18), dp(16), dp(18), dp(16));
+        main.setPadding(dp(18), dp(14), dp(18), dp(14));
 
         // SIDE / TOP INFO PANEL
         LinearLayout infoPanel = new LinearLayout(this);
@@ -358,7 +455,8 @@ public class MainActivity extends Activity {
             main.addView(appsPanel, appsLp);
         }
 
-        frame.addView(main, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootCol.addView(main, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        frame.addView(rootCol, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // APP DRAWER OVERLAY
         drawerOverlay = new LinearLayout(this);
@@ -462,6 +560,13 @@ public class MainActivity extends Activity {
             btnDim.setTextColor(nightDim ? Color.parseColor("#0B1220") : Color.WHITE);
             btnDim.setBackground(cardBg(Color.parseColor(nightDim ? "#F59E0B" : "#1E293B"), 12));
         }
+        if (tvBarFlags != null) {
+            StringBuilder sb = new StringBuilder();
+            if (stayAwake) sb.append("  •  AWAKE");
+            if (nightDim) sb.append("  •  DIM");
+            tvBarFlags.setText(sb.toString());
+            tvBarFlags.setTextColor(Color.parseColor(nightDim ? "#F59E0B" : "#10B981"));
+        }
     }
 
     private void openDrawer() {
@@ -506,10 +611,48 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String readNetworkLabel() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                NetworkInfo ni = cm.getActiveNetworkInfo();
+                if (ni != null && ni.isConnected()) {
+                    if (ni.getType() == ConnectivityManager.TYPE_WIFI) {
+                        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                        if (wm != null) {
+                            WifiInfo wi = wm.getConnectionInfo();
+                            int level = WifiManager.calculateSignalLevel(wi.getRssi(), 4);
+                            String ssid = wi.getSSID();
+                            if (ssid != null && !ssid.equals("<unknown ssid>")) {
+                                ssid = ssid.replace("\"", "");
+                                return "Wi-Fi " + ssid + " (" + (level + 1) + "/4)";
+                            }
+                            return "Wi-Fi (" + (level + 1) + "/4)";
+                        }
+                        return "Wi-Fi";
+                    } else if (ni.getType() == ConnectivityManager.TYPE_MOBILE) {
+                        return "Seluler";
+                    }
+                    return ni.getTypeName();
+                }
+            }
+        } catch (Exception ignored) {}
+        return "Offline";
+    }
+
     private void updateClockAndBattery() {
         Date now = new Date();
-        tvClock.setText(timeFmt.format(now));
+        String tStr = timeFmt.format(now);
+        tvClock.setText(tStr);
         tvDate.setText(dateFmt.format(now));
+        if (tvBarCenter != null) {
+            tvBarCenter.setText(tStr + "  •  " + shortDateFmt.format(now));
+        }
+        if (tvBarNet != null) {
+            String net = readNetworkLabel();
+            tvBarNet.setText(net);
+            tvBarNet.setTextColor(Color.parseColor("Offline".equals(net) ? "#64748B" : "#38BDF8"));
+        }
 
         // Subtle anti-burn-in shift every minute
         burnInTick++;
@@ -541,9 +684,16 @@ public class MainActivity extends Activity {
                     String label = obj.optString("stateLabel", "");
 
                     tvBattPct.setText(cap + "%");
-                    tvBattPct.setTextColor(Color.parseColor(slate == 1 ? "#F59E0B" : (plugged ? "#10B981" : "#38BDF8")));
+                    int battCol = Color.parseColor(slate == 1 ? "#F59E0B" : (plugged ? "#10B981" : "#38BDF8"));
+                    tvBattPct.setTextColor(battCol);
                     tvBattStatus.setText(label);
                     tvBattMeta.setText(String.format(Locale.US, "%.1f°C • %d mV • Batas %d%%-%d%%", tempC, voltMv, lower, upper));
+                    if (tvBarTemp != null) tvBarTemp.setText(String.format(Locale.US, "%.1f°C", tempC));
+                    if (tvBarBatt != null) {
+                        String icon = slate == 1 ? "HOLD " : (plugged ? "CHG " : "BAT ");
+                        tvBarBatt.setText(icon + cap + "%");
+                        tvBarBatt.setTextColor(battCol);
+                    }
                     loadedFromBattGuard = true;
                 }
             }
@@ -560,9 +710,15 @@ public class MainActivity extends Activity {
                 int volt = batt.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
 
                 tvBattPct.setText(pct + "%");
-                tvBattPct.setTextColor(Color.parseColor(plugged != 0 ? "#10B981" : "#38BDF8"));
+                int battCol = Color.parseColor(plugged != 0 ? "#10B981" : "#38BDF8");
+                tvBattPct.setTextColor(battCol);
                 tvBattStatus.setText(plugged != 0 ? "Terhubung Charger" : "Tidak Terhubung Charger");
                 tvBattMeta.setText(String.format(Locale.US, "%.1f°C • %d mV • Ketuk buka BattGuard", tempC, volt));
+                if (tvBarTemp != null) tvBarTemp.setText(String.format(Locale.US, "%.1f°C", tempC));
+                if (tvBarBatt != null) {
+                    tvBarBatt.setText((plugged != 0 ? "CHG " : "BAT ") + pct + "%");
+                    tvBarBatt.setTextColor(battCol);
+                }
             }
         }
     }
