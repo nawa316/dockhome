@@ -3,6 +3,7 @@ package id.tabdock.docklauncher;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -10,10 +11,16 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
@@ -30,6 +37,7 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -88,6 +96,12 @@ public class MainActivity extends Activity {
     private TextView tvBarNet, tvBarFlags, tvBarCenter, tvBarWeather, tvBarTemp, tvBarBatt;
     private TextView tvWeatherIcon, tvWeatherTemp, tvWeatherCond, tvWeatherDetail;
     private TextView tvGalleryHint, tvGalleryCount;
+    private LinearLayout mediaCard;
+    private ImageView ivMediaArt;
+    private TextView tvMediaTitle, tvMediaArtist;
+    private AudioVisualizerView audioVisualizer;
+    private MediaController activeMediaController;
+    private DockMediaListenerService.NotifMedia activeKdeNotif;
     private CelestialView celestialView;
     private GallerySlider gallerySlider;
     private Button btnAwake, btnDim;
@@ -123,6 +137,14 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable mediaTicker = new Runnable() {
+        @Override
+        public void run() {
+            updateMediaPanel();
+            handler.postDelayed(this, 1500);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -152,6 +174,8 @@ public class MainActivity extends Activity {
 
         handler.removeCallbacks(clockAndBatteryTicker);
         handler.post(clockAndBatteryTicker);
+        handler.removeCallbacks(mediaTicker);
+        handler.post(mediaTicker);
 
         long now = System.currentTimeMillis();
         long last = sp.getLong(KEY_LAST_WEATHER, 0L);
@@ -165,8 +189,10 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(clockAndBatteryTicker);
         handler.removeCallbacks(weatherTicker);
+        handler.removeCallbacks(mediaTicker);
         if (celestialView != null) celestialView.stopAnimation();
         if (gallerySlider != null) gallerySlider.stop();
+        if (audioVisualizer != null) audioVisualizer.stopCapture();
     }
 
     @Override
@@ -478,6 +504,62 @@ public class MainActivity extends Activity {
         wCardLp.topMargin = dp(10);
         infoCol.addView(weatherCard, wCardLp);
 
+        // DYNAMIC MEDIA PLAYER + REAL FFT EQUALIZER CARD (VISIBLE ONLY WHEN PLAYING)
+        mediaCard = new LinearLayout(this);
+        mediaCard.setOrientation(LinearLayout.VERTICAL);
+        mediaCard.setBackground(cardBgBorder(Color.parseColor("#0F172A"), 16, Color.parseColor("#38BDF8")));
+        mediaCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        mediaCard.setVisibility(View.GONE);
+
+        LinearLayout mediaTop = new LinearLayout(this);
+        mediaTop.setOrientation(LinearLayout.HORIZONTAL);
+        mediaTop.setGravity(Gravity.CENTER_VERTICAL);
+
+        ivMediaArt = new ImageView(this);
+        ivMediaArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        ivMediaArt.setBackground(cardBg(Color.parseColor("#1E293B"), 8));
+        ivMediaArt.setClipToOutline(true);
+        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        artLp.rightMargin = dp(10);
+        mediaTop.addView(ivMediaArt, artLp);
+
+        LinearLayout mediaText = new LinearLayout(this);
+        mediaText.setOrientation(LinearLayout.VERTICAL);
+        tvMediaTitle = new TextView(this);
+        tvMediaTitle.setText("Sedang Memutar");
+        tvMediaTitle.setTextColor(Color.WHITE);
+        tvMediaTitle.setTextSize(13);
+        tvMediaTitle.setTypeface(null, Typeface.BOLD);
+        tvMediaTitle.setSingleLine(true);
+        tvMediaTitle.setEllipsize(TextUtils.TruncateAt.END);
+        mediaText.addView(tvMediaTitle);
+
+        tvMediaArtist = new TextView(this);
+        tvMediaArtist.setText("");
+        tvMediaArtist.setTextColor(Color.parseColor("#94A3B8"));
+        tvMediaArtist.setTextSize(11);
+        tvMediaArtist.setSingleLine(true);
+        tvMediaArtist.setEllipsize(TextUtils.TruncateAt.END);
+        mediaText.addView(tvMediaArtist);
+        mediaTop.addView(mediaText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnPrev = makeMediaBtn("\u23EE", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
+        TextView btnPause = makeMediaBtn("\u23F8", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        TextView btnNext = makeMediaBtn("\u23ED", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_NEXT));
+        mediaTop.addView(btnPrev);
+        mediaTop.addView(btnPause);
+        mediaTop.addView(btnNext);
+        mediaCard.addView(mediaTop);
+
+        audioVisualizer = new AudioVisualizerView(this);
+        LinearLayout.LayoutParams vizLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28));
+        vizLp.topMargin = dp(8);
+        mediaCard.addView(audioVisualizer, vizLp);
+
+        LinearLayout.LayoutParams mCardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mCardLp.topMargin = dp(10);
+        infoCol.addView(mediaCard, mCardLp);
+
         // Battery Card (tap to open BattGuard)
         LinearLayout battCard = new LinearLayout(this);
         battCard.setOrientation(LinearLayout.VERTICAL);
@@ -748,6 +830,156 @@ public class MainActivity extends Activity {
 
         setContentView(frame);
         refreshPinnedGrid();
+    }
+
+    private TextView makeMediaBtn(String symbol, View.OnClickListener listener) {
+        TextView tv = new TextView(this);
+        tv.setText(symbol);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(15);
+        tv.setGravity(Gravity.CENTER);
+        tv.setBackground(cardBg(Color.parseColor("#1E293B"), 8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        lp.leftMargin = dp(4);
+        tv.setLayoutParams(lp);
+        tv.setOnClickListener(listener);
+        return tv;
+    }
+
+    private void sendMediaAction(int keyCode) {
+        try {
+            if (activeMediaController != null) {
+                MediaController.TransportControls tc = activeMediaController.getTransportControls();
+                if (keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) { tc.skipToPrevious(); return; }
+                if (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) { tc.skipToNext(); return; }
+                if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                    PlaybackState ps = activeMediaController.getPlaybackState();
+                    if (ps != null && ps.getState() == PlaybackState.STATE_PLAYING) {
+                        tc.pause();
+                    } else {
+                        tc.play();
+                    }
+                    return;
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (activeKdeNotif != null) {
+                android.app.Notification.Action act = null;
+                if (keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) act = activeKdeNotif.prevAction;
+                else if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) act = activeKdeNotif.playPauseAction;
+                else if (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) act = activeKdeNotif.nextAction;
+                if (act != null && act.actionIntent != null) {
+                    act.actionIntent.send();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+                am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void updateMediaPanel() {
+        if (mediaCard == null) return;
+        MediaController playingCtrl = null;
+        DockMediaListenerService.NotifMedia kdeNotif = null;
+        try {
+            MediaSessionManager msm = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm != null) {
+                ComponentName cn = new ComponentName(this, DockMediaListenerService.class);
+                List<MediaController> controllers = msm.getActiveSessions(cn);
+                for (MediaController mc : controllers) {
+                    PlaybackState ps = mc.getPlaybackState();
+                    if (ps != null && (ps.getState() == PlaybackState.STATE_PLAYING
+                            || ps.getState() == PlaybackState.STATE_BUFFERING)) {
+                        playingCtrl = mc;
+                        break;
+                    }
+                }
+            }
+        } catch (SecurityException ignored) {
+            // Notification listener permission not granted yet
+        } catch (Exception ignored) {}
+
+        // Fallback: check KDE Connect MPRIS media notification directly
+        if (playingCtrl == null) {
+            kdeNotif = DockMediaListenerService.findKdeConnectNotification();
+            if (kdeNotif != null && kdeNotif.token != null) {
+                try {
+                    MediaController mc = new MediaController(this, kdeNotif.token);
+                    PlaybackState ps = mc.getPlaybackState();
+                    if (ps != null && (ps.getState() == PlaybackState.STATE_PLAYING
+                            || ps.getState() == PlaybackState.STATE_BUFFERING)) {
+                        playingCtrl = mc;
+                    } else if (ps != null) {
+                        // KDE Connect is paused -> hide panel as requested
+                        kdeNotif = null;
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        boolean localAudioActive = (am != null && am.isMusicActive());
+        boolean anyPlaying = (playingCtrl != null) || (kdeNotif != null) || localAudioActive;
+
+        activeMediaController = playingCtrl;
+        activeKdeNotif = kdeNotif;
+
+        if (!anyPlaying) {
+            if (mediaCard.getVisibility() != View.GONE) {
+                mediaCard.setVisibility(View.GONE);
+            }
+            if (audioVisualizer != null) {
+                audioVisualizer.stopCapture();
+            }
+            return;
+        }
+
+        if (playingCtrl != null) {
+            MediaMetadata meta = playingCtrl.getMetadata();
+            String title = meta != null ? meta.getString(MediaMetadata.METADATA_KEY_TITLE) : null;
+            String artist = meta != null ? meta.getString(MediaMetadata.METADATA_KEY_ARTIST) : null;
+            Bitmap art = null;
+            if (meta != null) {
+                art = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+                if (art == null) art = meta.getBitmap(MediaMetadata.METADATA_KEY_ART);
+            }
+            boolean isKde = "org.kde.kdeconnect_tp".equals(playingCtrl.getPackageName());
+            tvMediaTitle.setText((title != null && !title.isEmpty()) ? title : (isKde ? "KDE Connect" : "Sedang Memutar"));
+            String sub = (artist != null && !artist.isEmpty()) ? artist : playingCtrl.getPackageName();
+            tvMediaArtist.setText(isKde ? ("KDE Connect • " + sub) : sub);
+            if (art != null) ivMediaArt.setImageBitmap(art);
+            else ivMediaArt.setImageDrawable(null);
+        } else if (kdeNotif != null) {
+            tvMediaTitle.setText(kdeNotif.title);
+            tvMediaArtist.setText("KDE Connect • " + kdeNotif.artist);
+            if (kdeNotif.art != null) ivMediaArt.setImageBitmap(kdeNotif.art);
+            else ivMediaArt.setImageDrawable(null);
+        } else {
+            tvMediaTitle.setText("Audio Sedang Diputar");
+            tvMediaArtist.setText("Real-time Equalizer");
+            ivMediaArt.setImageDrawable(null);
+        }
+
+        if (mediaCard.getVisibility() != View.VISIBLE) {
+            mediaCard.setVisibility(View.VISIBLE);
+        }
+        if (audioVisualizer != null) {
+            if (localAudioActive) {
+                audioVisualizer.setVisibility(View.VISIBLE);
+                audioVisualizer.startCapture();
+            } else {
+                // Remote playback (e.g. KDE Connect on PC): no local speaker audio to FFT
+                audioVisualizer.stopCapture();
+                audioVisualizer.setVisibility(View.GONE);
+            }
+        }
     }
 
     private void pickGalleryFolder() {

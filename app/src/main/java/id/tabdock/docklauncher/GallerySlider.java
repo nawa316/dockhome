@@ -1,5 +1,8 @@
 package id.tabdock.docklauncher;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -18,7 +21,7 @@ import java.util.concurrent.Executors;
 
 /**
  * Cross-fading gallery slider that preserves each image's optimal aspect ratio (FIT_CENTER)
- * and decodes off the main thread.
+ * and fades out + clears the previous view so different aspect ratios never overlap.
  */
 public final class GallerySlider {
 
@@ -27,7 +30,7 @@ public final class GallerySlider {
         void onPhotoShown(int index, int total);
     }
 
-    private static final int FADE_MS = 800;
+    private static final int FADE_MS = 650;
     private final Context context;
     private final ImageView viewA;
     private final ImageView viewB;
@@ -39,10 +42,10 @@ public final class GallerySlider {
 
     private long intervalMs = 12000L;
     private int cursor = 0;
-    private boolean showingA = true;
+    private boolean showingA = false;
     private boolean running = false;
     private int generation = 0;
-    private ObjectAnimator fadeAnim;
+    private AnimatorSet fadeAnim;
 
     private final Runnable tick = this::showNext;
 
@@ -53,6 +56,8 @@ public final class GallerySlider {
         this.listener = listener;
         viewA.setScaleType(ImageView.ScaleType.FIT_CENTER);
         viewB.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        viewA.setAlpha(0f);
+        viewB.setAlpha(0f);
     }
 
     public int size() {
@@ -72,6 +77,8 @@ public final class GallerySlider {
         generation++;
         handler.removeCallbacks(tick);
         if (photos.isEmpty()) {
+            viewA.setImageDrawable(null);
+            viewB.setImageDrawable(null);
             listener.onEmpty();
             return;
         }
@@ -135,14 +142,27 @@ public final class GallerySlider {
             fadeAnim.cancel();
             fadeAnim = null;
         }
-        ImageView target = showingA ? viewB : viewA;
-        target.setImageBitmap(bmp);
-        target.setAlpha(0f);
-        target.bringToFront();
+        final ImageView incoming = showingA ? viewB : viewA;
+        final ImageView outgoing = showingA ? viewA : viewB;
 
-        fadeAnim = ObjectAnimator.ofFloat(target, "alpha", 0f, 1f);
+        incoming.setImageBitmap(bmp);
+        incoming.setAlpha(0f);
+        incoming.bringToFront();
+
+        ObjectAnimator fadeIn = ObjectAnimator.ofFloat(incoming, "alpha", 0f, 1f);
+        ObjectAnimator fadeOut = ObjectAnimator.ofFloat(outgoing, "alpha", outgoing.getAlpha(), 0f);
+
+        fadeAnim = new AnimatorSet();
+        fadeAnim.playTogether(fadeIn, fadeOut);
         fadeAnim.setDuration(FADE_MS);
         fadeAnim.setInterpolator(new DecelerateInterpolator());
+        fadeAnim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                outgoing.setAlpha(0f);
+                outgoing.setImageDrawable(null);
+            }
+        });
         fadeAnim.start();
         showingA = !showingA;
     }
