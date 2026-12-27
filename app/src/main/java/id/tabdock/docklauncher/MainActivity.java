@@ -1,6 +1,8 @@
 package id.tabdock.docklauncher;
 
 import android.app.Activity;
+import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -10,9 +12,11 @@ import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
+import android.net.Uri;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
@@ -21,16 +25,20 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -51,10 +59,23 @@ import java.util.Set;
 
 public class MainActivity extends Activity {
 
+    private static final int REQUEST_FOLDER = 2001;
+    private static final long WEATHER_REFRESH_MS = 15L * 60L * 1000L;
+
     private static final String PREFS = "dockhome_prefs";
     private static final String KEY_PINNED = "pinned_pkgs";
     private static final String KEY_STAY_AWAKE = "stay_awake";
     private static final String KEY_NIGHT_DIM = "night_dim";
+    private static final String KEY_CITY = "weather_city";
+    private static final String KEY_PLACE = "weather_place";
+    private static final String KEY_LAT = "weather_lat";
+    private static final String KEY_LON = "weather_lon";
+    private static final String KEY_SUNRISE = "sunrise_min";
+    private static final String KEY_SUNSET = "sunset_min";
+    private static final String KEY_LAST_WEATHER = "last_weather_ts";
+    private static final String KEY_TREE_URI = "gallery_tree_uri";
+    private static final String KEY_INTERVAL = "gallery_interval_sec";
+
     private static final String BATTGUARD_PKG = "id.tabdock.battguard";
     private static final String SHARED_STATE_PATH = "/data/local/tmp/battguard_state.json";
 
@@ -64,7 +85,11 @@ public class MainActivity extends Activity {
     private final Set<String> pinnedPackages = new HashSet<>();
 
     private TextView tvClock, tvDate, tvBattPct, tvBattStatus, tvBattMeta;
-    private TextView tvBarNet, tvBarFlags, tvBarCenter, tvBarTemp, tvBarBatt;
+    private TextView tvBarNet, tvBarFlags, tvBarCenter, tvBarWeather, tvBarTemp, tvBarBatt;
+    private TextView tvWeatherIcon, tvWeatherTemp, tvWeatherCond, tvWeatherDetail;
+    private TextView tvGalleryHint, tvGalleryCount;
+    private CelestialView celestialView;
+    private GallerySlider gallerySlider;
     private Button btnAwake, btnDim;
     private GridView pinnedGrid, drawerGrid;
     private AppGridAdapter pinnedAdapter, drawerAdapter;
@@ -75,16 +100,26 @@ public class MainActivity extends Activity {
     private boolean stayAwake = true;
     private boolean nightDim = false;
     private int burnInTick = 0;
+    private int weatherGen = 0;
+    private long lastWeatherAttempt = 0L;
 
+    private final Locale idLocale = new Locale("id", "ID");
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
-    private final SimpleDateFormat dateFmt = new SimpleDateFormat("EEEE, d MMM yyyy", new Locale("id", "ID"));
-    private final SimpleDateFormat shortDateFmt = new SimpleDateFormat("EEE, d MMM", new Locale("id", "ID"));
+    private final SimpleDateFormat dateFmt = new SimpleDateFormat("EEEE, d MMM yyyy", idLocale);
+    private final SimpleDateFormat shortDateFmt = new SimpleDateFormat("EEE, d MMM", idLocale);
 
     private final Runnable clockAndBatteryTicker = new Runnable() {
         @Override
         public void run() {
             updateClockAndBattery();
             handler.postDelayed(this, 5000);
+        }
+    };
+
+    private final Runnable weatherTicker = new Runnable() {
+        @Override
+        public void run() {
+            refreshWeather(false);
         }
     };
 
@@ -101,6 +136,8 @@ public class MainActivity extends Activity {
         applyDockWindowFlags();
         hideSystemStatusBar();
         updateClockAndBattery();
+        reloadGallery(true);
+        refreshWeather(!sp.contains(KEY_LAT));
     }
 
     @Override
@@ -110,43 +147,52 @@ public class MainActivity extends Activity {
         refreshPinnedGrid();
         applyDockWindowFlags();
         hideSystemStatusBar();
+        if (celestialView != null) celestialView.startAnimation();
+        if (gallerySlider != null && gallerySlider.size() > 0) gallerySlider.start();
+
         handler.removeCallbacks(clockAndBatteryTicker);
         handler.post(clockAndBatteryTicker);
-    }
 
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            hideSystemStatusBar();
+        long now = System.currentTimeMillis();
+        long last = sp.getLong(KEY_LAST_WEATHER, 0L);
+        if (now - last > WEATHER_REFRESH_MS - 60_000L && now - lastWeatherAttempt > 30_000L) {
+            refreshWeather(!sp.contains(KEY_LAT));
         }
-    }
-
-    private void hideSystemStatusBar() {
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        View decor = getWindow().getDecorView();
-        decor.setSystemUiVisibility(
-            View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-        );
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(clockAndBatteryTicker);
+        handler.removeCallbacks(weatherTicker);
+        if (celestialView != null) celestialView.stopAnimation();
+        if (gallerySlider != null) gallerySlider.stop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (gallerySlider != null) gallerySlider.release();
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemStatusBar();
     }
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         boolean wasDrawerOpen = drawerOverlay != null && drawerOverlay.getVisibility() == View.VISIBLE;
+        if (gallerySlider != null) gallerySlider.release();
         buildUi();
         applyDockWindowFlags();
         hideSystemStatusBar();
         updateClockAndBattery();
+        reloadGallery(true);
+        if (celestialView != null) celestialView.startAnimation();
         if (wasDrawerOpen && drawerOverlay != null) {
             drawerOverlay.setVisibility(View.VISIBLE);
         }
@@ -159,6 +205,30 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_FOLDER && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri tree = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {}
+            sp.edit().putString(KEY_TREE_URI, tree.toString()).apply();
+            reloadGallery(true);
+            Toast.makeText(this, "Folder galeri disimpan", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void hideSystemStatusBar() {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        );
+    }
+
     private int dp(int v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
@@ -167,6 +237,12 @@ public class MainActivity extends Activity {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private GradientDrawable cardBgBorder(int color, int radiusDp, int borderColor) {
+        GradientDrawable d = cardBg(color, radiusDp);
+        d.setStroke(dp(1), borderColor);
         return d;
     }
 
@@ -191,16 +267,10 @@ public class MainActivity extends Activity {
         if (saved != null && !saved.isEmpty()) {
             pinnedPackages.addAll(saved);
         } else {
-            // Sensible defaults for docked tablet
             String[] defaults = {
-                BATTGUARD_PKG,
-                "com.topjohnwu.magisk",
-                "com.android.settings",
-                "com.android.chrome",
-                "com.google.android.youtube",
-                "com.sec.android.app.clockpackage",
-                "com.sec.android.app.sbrowser",
-                "com.android.vending"
+                BATTGUARD_PKG, "com.topjohnwu.magisk", "com.android.settings",
+                "mark.via.gp", "com.adilhanney.saber", "com.limelight",
+                "org.kde.kdeconnect_tp", "com.termux"
             };
             for (String d : defaults) {
                 for (AppItem a : allApps) {
@@ -232,12 +302,12 @@ public class MainActivity extends Activity {
         LinearLayout rootCol = new LinearLayout(this);
         rootCol.setOrientation(LinearLayout.VERTICAL);
 
-        // CUSTOM TOP STATUS BAR
+        // 1. CUSTOM TOP STATUS BAR
         LinearLayout statusBar = new LinearLayout(this);
         statusBar.setOrientation(LinearLayout.HORIZONTAL);
         statusBar.setGravity(Gravity.CENTER_VERTICAL);
         statusBar.setBackgroundColor(Color.parseColor("#0D1526"));
-        statusBar.setPadding(dp(16), dp(6), dp(16), dp(6));
+        statusBar.setPadding(dp(14), dp(5), dp(14), dp(5));
 
         tvBarNet = new TextView(this);
         tvBarNet.setText("Wi-Fi");
@@ -262,12 +332,21 @@ public class MainActivity extends Activity {
         tvBarCenter.setGravity(Gravity.CENTER);
         statusBar.addView(tvBarCenter, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        tvBarWeather = new TextView(this);
+        tvBarWeather.setText("--°");
+        tvBarWeather.setTextColor(Color.parseColor("#E2E8F0"));
+        tvBarWeather.setTextSize(12);
+        LinearLayout.LayoutParams bwLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bwLp.rightMargin = dp(10);
+        tvBarWeather.setOnClickListener(v -> refreshWeather(true));
+        statusBar.addView(tvBarWeather, bwLp);
+
         tvBarTemp = new TextView(this);
         tvBarTemp.setText("--°C");
         tvBarTemp.setTextColor(Color.parseColor("#94A3B8"));
         tvBarTemp.setTextSize(12);
         LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        btLp.rightMargin = dp(12);
+        btLp.rightMargin = dp(10);
         statusBar.addView(tvBarTemp, btLp);
 
         tvBarBatt = new TextView(this);
@@ -280,15 +359,13 @@ public class MainActivity extends Activity {
         tvBarBatt.setOnClickListener(v -> launchPackage(BATTGUARD_PKG));
         statusBar.addView(tvBarBatt);
 
-        TextView btnSettingsIcon = new TextView(this);
-        btnSettingsIcon.setText("⚙");
-        btnSettingsIcon.setTextColor(Color.parseColor("#94A3B8"));
-        btnSettingsIcon.setTextSize(15);
-        btnSettingsIcon.setPadding(dp(10), 0, dp(2), 0);
-        btnSettingsIcon.setOnClickListener(v -> {
-            try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (Exception ignored) {}
-        });
-        statusBar.addView(btnSettingsIcon);
+        TextView btnDockSettings = new TextView(this);
+        btnDockSettings.setText("⚙");
+        btnDockSettings.setTextColor(Color.parseColor("#CBD5E1"));
+        btnDockSettings.setTextSize(16);
+        btnDockSettings.setPadding(dp(10), 0, dp(2), 0);
+        btnDockSettings.setOnClickListener(v -> showDockSettingsDialog());
+        statusBar.addView(btnDockSettings);
 
         rootCol.addView(statusBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)));
 
@@ -296,40 +373,116 @@ public class MainActivity extends Activity {
         barDivider.setBackgroundColor(Color.parseColor("#1E293B"));
         rootCol.addView(barDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
+        // 2. MAIN CONTENT
         LinearLayout main = new LinearLayout(this);
         main.setOrientation(isLand ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        main.setPadding(dp(18), dp(14), dp(18), dp(14));
+        main.setPadding(dp(14), dp(12), dp(14), dp(12));
 
-        // SIDE / TOP INFO PANEL
-        LinearLayout infoPanel = new LinearLayout(this);
-        infoPanel.setOrientation(LinearLayout.VERTICAL);
+        // LEFT / TOP INFO COLUMN
+        LinearLayout infoCol = new LinearLayout(this);
+        infoCol.setOrientation(LinearLayout.VERTICAL);
 
-        // Clock & Date
+        // Clock + Celestial Arc Card
         LinearLayout clockCard = new LinearLayout(this);
-        clockCard.setOrientation(LinearLayout.VERTICAL);
-        clockCard.setBackground(cardBg(Color.parseColor("#0F172A"), 18));
-        clockCard.setPadding(dp(18), dp(isLand ? 20 : 14), dp(18), dp(isLand ? 20 : 14));
+        clockCard.setOrientation(isLand ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        clockCard.setGravity(Gravity.CENTER_VERTICAL);
+        clockCard.setBackground(cardBgBorder(Color.parseColor("#0F172A"), 16, Color.parseColor("#1E293B")));
+        clockCard.setPadding(dp(14), dp(10), dp(14), dp(10));
 
+        celestialView = new CelestialView(this);
+        celestialView.setSunTimes(sp.getInt(KEY_SUNRISE, 6 * 60), sp.getInt(KEY_SUNSET, 18 * 60));
+
+        LinearLayout clockTextBox = new LinearLayout(this);
+        clockTextBox.setOrientation(LinearLayout.VERTICAL);
         tvClock = new TextView(this);
         tvClock.setText("00:00");
         tvClock.setTextColor(Color.WHITE);
-        tvClock.setTextSize(isLand ? 62 : 48);
+        tvClock.setTextSize(isLand ? 50 : 40);
         tvClock.setTypeface(null, Typeface.BOLD);
-        clockCard.addView(tvClock);
+        tvClock.setIncludeFontPadding(false);
+        clockTextBox.addView(tvClock);
 
         tvDate = new TextView(this);
         tvDate.setText("...");
         tvDate.setTextColor(Color.parseColor("#94A3B8"));
-        tvDate.setTextSize(isLand ? 16 : 14);
-        clockCard.addView(tvDate);
+        tvDate.setTextSize(isLand ? 14 : 12);
+        clockTextBox.addView(tvDate);
 
-        infoPanel.addView(clockCard);
+        if (isLand) {
+            LinearLayout.LayoutParams celLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(88));
+            clockCard.addView(celestialView, celLp);
+            clockCard.addView(clockTextBox);
+        } else {
+            clockCard.addView(clockTextBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            clockCard.addView(celestialView, new LinearLayout.LayoutParams(dp(165), dp(74)));
+        }
+        infoCol.addView(clockCard);
 
-        // Live Battery Card (tap to open BattGuard)
+        // Weather Card (Open-Meteo)
+        LinearLayout weatherCard = new LinearLayout(this);
+        weatherCard.setOrientation(LinearLayout.HORIZONTAL);
+        weatherCard.setGravity(Gravity.CENTER_VERTICAL);
+        weatherCard.setBackground(cardBgBorder(Color.parseColor("#0F172A"), 16, Color.parseColor("#1E293B")));
+        weatherCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+        weatherCard.setOnClickListener(v -> {
+            Toast.makeText(this, "Memperbarui cuaca...", Toast.LENGTH_SHORT).show();
+            refreshWeather(true);
+        });
+        weatherCard.setOnLongClickListener(v -> {
+            showDockSettingsDialog();
+            return true;
+        });
+
+        tvWeatherIcon = new TextView(this);
+        tvWeatherIcon.setText("\u23F3");
+        tvWeatherIcon.setTextSize(28);
+        LinearLayout.LayoutParams wiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wiLp.rightMargin = dp(10);
+        weatherCard.addView(tvWeatherIcon, wiLp);
+
+        LinearLayout wText = new LinearLayout(this);
+        wText.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout wTop = new LinearLayout(this);
+        wTop.setOrientation(LinearLayout.HORIZONTAL);
+        wTop.setGravity(Gravity.CENTER_VERTICAL);
+
+        tvWeatherTemp = new TextView(this);
+        tvWeatherTemp.setText("--°");
+        tvWeatherTemp.setTextColor(Color.WHITE);
+        tvWeatherTemp.setTextSize(22);
+        tvWeatherTemp.setTypeface(null, Typeface.BOLD);
+        wTop.addView(tvWeatherTemp);
+
+        tvWeatherCond = new TextView(this);
+        tvWeatherCond.setText("Memuat cuaca...");
+        tvWeatherCond.setTextColor(Color.parseColor("#CBD5E1"));
+        tvWeatherCond.setTextSize(13);
+        tvWeatherCond.setSingleLine(true);
+        tvWeatherCond.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams wcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        wcLp.leftMargin = dp(8);
+        wTop.addView(tvWeatherCond, wcLp);
+        wText.addView(wTop);
+
+        tvWeatherDetail = new TextView(this);
+        tvWeatherDetail.setText(sp.getString(KEY_PLACE, sp.getString(KEY_CITY, "Jakarta")) + " • Ketuk untuk refresh");
+        tvWeatherDetail.setTextColor(Color.parseColor("#94A3B8"));
+        tvWeatherDetail.setTextSize(11);
+        tvWeatherDetail.setSingleLine(true);
+        tvWeatherDetail.setEllipsize(TextUtils.TruncateAt.END);
+        wText.addView(tvWeatherDetail);
+
+        weatherCard.addView(wText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams wCardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wCardLp.topMargin = dp(10);
+        infoCol.addView(weatherCard, wCardLp);
+
+        // Battery Card (tap to open BattGuard)
         LinearLayout battCard = new LinearLayout(this);
         battCard.setOrientation(LinearLayout.VERTICAL);
-        battCard.setBackground(cardBg(Color.parseColor("#0F172A"), 18));
-        battCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        battCard.setBackground(cardBgBorder(Color.parseColor("#0F172A"), 16, Color.parseColor("#1E293B")));
+        battCard.setPadding(dp(14), dp(10), dp(14), dp(10));
         battCard.setOnClickListener(v -> launchPackage(BATTGUARD_PKG));
 
         LinearLayout battTop = new LinearLayout(this);
@@ -339,39 +492,39 @@ public class MainActivity extends Activity {
         tvBattPct = new TextView(this);
         tvBattPct.setText("--%");
         tvBattPct.setTextColor(Color.parseColor("#10B981"));
-        tvBattPct.setTextSize(28);
+        tvBattPct.setTextSize(22);
         tvBattPct.setTypeface(null, Typeface.BOLD);
         battTop.addView(tvBattPct);
 
         tvBattStatus = new TextView(this);
         tvBattStatus.setText("Membaca baterai...");
         tvBattStatus.setTextColor(Color.WHITE);
-        tvBattStatus.setTextSize(13);
+        tvBattStatus.setTextSize(12);
+        tvBattStatus.setSingleLine(true);
+        tvBattStatus.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        stLp.leftMargin = dp(12);
+        stLp.leftMargin = dp(10);
         battTop.addView(tvBattStatus, stLp);
         battCard.addView(battTop);
 
         tvBattMeta = new TextView(this);
         tvBattMeta.setText("Ketuk untuk buka BattGuard");
         tvBattMeta.setTextColor(Color.parseColor("#94A3B8"));
-        tvBattMeta.setTextSize(12);
-        LinearLayout.LayoutParams bmLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bmLp.topMargin = dp(4);
-        battCard.addView(tvBattMeta, bmLp);
+        tvBattMeta.setTextSize(11);
+        battCard.addView(tvBattMeta);
 
         LinearLayout.LayoutParams bcLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bcLp.topMargin = dp(12);
-        infoPanel.addView(battCard, bcLp);
+        bcLp.topMargin = dp(10);
+        infoCol.addView(battCard, bcLp);
 
-        // Quick Dock Controls
+        // Quick Controls Row
         LinearLayout ctrlRow = new LinearLayout(this);
         ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        crLp.topMargin = dp(12);
+        crLp.topMargin = dp(10);
 
         btnAwake = new Button(this);
-        btnAwake.setTextSize(12);
+        btnAwake.setTextSize(11);
         btnAwake.setAllCaps(false);
         btnAwake.setOnClickListener(v -> {
             stayAwake = !stayAwake;
@@ -380,7 +533,7 @@ public class MainActivity extends Activity {
         });
 
         btnDim = new Button(this);
-        btnDim.setTextSize(12);
+        btnDim.setTextSize(11);
         btnDim.setAllCaps(false);
         btnDim.setOnClickListener(v -> {
             nightDim = !nightDim;
@@ -390,44 +543,106 @@ public class MainActivity extends Activity {
 
         Button btnAllApps = new Button(this);
         btnAllApps.setText("Semua App");
-        btnAllApps.setTextSize(12);
+        btnAllApps.setTextSize(11);
         btnAllApps.setAllCaps(false);
         btnAllApps.setTextColor(Color.parseColor("#0B1220"));
-        btnAllApps.setBackground(cardBg(Color.parseColor("#38BDF8"), 12));
+        btnAllApps.setBackground(cardBg(Color.parseColor("#38BDF8"), 10));
         btnAllApps.setOnClickListener(v -> openDrawer());
 
-        LinearLayout.LayoutParams bLp1 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        LinearLayout.LayoutParams bLp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
         bLp1.rightMargin = dp(6);
-        LinearLayout.LayoutParams bLp2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        LinearLayout.LayoutParams bLp2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
         bLp2.rightMargin = dp(6);
-        LinearLayout.LayoutParams bLp3 = new LinearLayout.LayoutParams(0, dp(42), 1f);
-
+        LinearLayout.LayoutParams bLp3 = new LinearLayout.LayoutParams(0, dp(38), 1f);
         ctrlRow.addView(btnAwake, bLp1);
         ctrlRow.addView(btnDim, bLp2);
         ctrlRow.addView(btnAllApps, bLp3);
-        infoPanel.addView(ctrlRow, crLp);
+        infoCol.addView(ctrlRow, crLp);
 
-        // PINNED APPS GRID PANEL
-        LinearLayout appsPanel = new LinearLayout(this);
-        appsPanel.setOrientation(LinearLayout.VERTICAL);
+        // RIGHT / BOTTOM COLUMN: Gallery Slider + Pinned Apps
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
 
-        TextView appsTitle = new TextView(this);
-        appsTitle.setText("Aplikasi Dock (tahan lama untuk lepas)");
-        appsTitle.setTextColor(Color.parseColor("#94A3B8"));
-        appsTitle.setTextSize(12);
-        appsPanel.addView(appsTitle);
+        // GALLERY IMAGE SLIDER CARD (FIT_CENTER optimal aspect ratio)
+        FrameLayout galleryCard = new FrameLayout(this);
+        galleryCard.setBackground(cardBgBorder(Color.parseColor("#0B1220"), 16, Color.parseColor("#1E293B")));
+        galleryCard.setClipToOutline(true);
 
+        ImageView photoA = new ImageView(this);
+        ImageView photoB = new ImageView(this);
+        galleryCard.addView(photoA, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        galleryCard.addView(photoB, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        tvGalleryHint = new TextView(this);
+        tvGalleryHint.setText("Galeri Foto\nKetuk untuk memilih folder gambar");
+        tvGalleryHint.setTextColor(Color.parseColor("#94A3B8"));
+        tvGalleryHint.setTextSize(14);
+        tvGalleryHint.setGravity(Gravity.CENTER);
+        tvGalleryHint.setPadding(dp(16), dp(16), dp(16), dp(16));
+        galleryCard.addView(tvGalleryHint, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Top-right small controls inside Gallery Card
+        LinearLayout galOverlay = new LinearLayout(this);
+        galOverlay.setOrientation(LinearLayout.HORIZONTAL);
+        galOverlay.setGravity(Gravity.CENTER_VERTICAL);
+        galOverlay.setPadding(dp(8), dp(4), dp(8), dp(4));
+        galOverlay.setBackground(cardBg(0xAA070D19, 10));
+
+        tvGalleryCount = new TextView(this);
+        tvGalleryCount.setText("0 foto");
+        tvGalleryCount.setTextColor(Color.parseColor("#CBD5E1"));
+        tvGalleryCount.setTextSize(11);
+        galOverlay.addView(tvGalleryCount);
+
+        TextView btnPickFolder = new TextView(this);
+        btnPickFolder.setText("  •  Pilih Folder");
+        btnPickFolder.setTextColor(Color.parseColor("#38BDF8"));
+        btnPickFolder.setTextSize(11);
+        btnPickFolder.setTypeface(null, Typeface.BOLD);
+        btnPickFolder.setOnClickListener(v -> pickGalleryFolder());
+        galOverlay.addView(btnPickFolder);
+
+        FrameLayout.LayoutParams goLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        goLp.topMargin = dp(8);
+        goLp.rightMargin = dp(8);
+        galleryCard.addView(galOverlay, goLp);
+
+        galleryCard.setOnClickListener(v -> {
+            if (gallerySlider != null && gallerySlider.size() > 0) {
+                gallerySlider.nextNow();
+            } else {
+                pickGalleryFolder();
+            }
+        });
+
+        gallerySlider = new GallerySlider(this, photoA, photoB, new GallerySlider.Listener() {
+            @Override
+            public void onEmpty() {
+                tvGalleryHint.setVisibility(View.VISIBLE);
+                tvGalleryCount.setText("0 foto");
+            }
+            @Override
+            public void onPhotoShown(int index, int total) {
+                tvGalleryHint.setVisibility(View.GONE);
+                tvGalleryCount.setText(index + "/" + total);
+            }
+        });
+
+        if (isLand) {
+            rightCol.addView(galleryCard, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.56f));
+        } else {
+            rightCol.addView(galleryCard, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(210)));
+        }
+
+        // Pinned Apps Grid
         pinnedGrid = new GridView(this);
         pinnedGrid.setNumColumns(isLand ? 4 : 3);
-        pinnedGrid.setHorizontalSpacing(dp(10));
-        pinnedGrid.setVerticalSpacing(dp(10));
+        pinnedGrid.setHorizontalSpacing(dp(8));
+        pinnedGrid.setVerticalSpacing(dp(8));
         pinnedGrid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        pinnedAdapter = new AppGridAdapter(this, !isLand);
+        pinnedAdapter = new AppGridAdapter(this, true);
         pinnedGrid.setAdapter(pinnedAdapter);
-        pinnedGrid.setOnItemClickListener((parent, view, position, id) -> {
-            AppItem item = pinnedAdapter.getItem(position);
-            launchPackage(item.packageName);
-        });
+        pinnedGrid.setOnItemClickListener((parent, view, position, id) -> launchPackage(pinnedAdapter.getItem(position).packageName));
         pinnedGrid.setOnItemLongClickListener((parent, view, position, id) -> {
             AppItem item = pinnedAdapter.getItem(position);
             pinnedPackages.remove(item.packageName);
@@ -437,28 +652,28 @@ public class MainActivity extends Activity {
             return true;
         });
 
-        LinearLayout.LayoutParams pgLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        LinearLayout.LayoutParams pgLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, isLand ? 0.44f : 1f);
         pgLp.topMargin = dp(10);
-        appsPanel.addView(pinnedGrid, pgLp);
+        rightCol.addView(pinnedGrid, pgLp);
 
         if (isLand) {
-            LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.39f);
-            infoLp.rightMargin = dp(16);
-            LinearLayout.LayoutParams appsLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.61f);
-            main.addView(infoPanel, infoLp);
-            main.addView(appsPanel, appsLp);
+            LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.41f);
+            infoLp.rightMargin = dp(12);
+            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.59f);
+            main.addView(infoCol, infoLp);
+            main.addView(rightCol, rightLp);
         } else {
             LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            LinearLayout.LayoutParams appsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-            appsLp.topMargin = dp(14);
-            main.addView(infoPanel, infoLp);
-            main.addView(appsPanel, appsLp);
+            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            rightLp.topMargin = dp(10);
+            main.addView(infoCol, infoLp);
+            main.addView(rightCol, rightLp);
         }
 
         rootCol.addView(main, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         frame.addView(rootCol, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // APP DRAWER OVERLAY
+        // 3. APP DRAWER OVERLAY
         drawerOverlay = new LinearLayout(this);
         drawerOverlay.setOrientation(LinearLayout.VERTICAL);
         drawerOverlay.setBackgroundColor(Color.parseColor("#F5070D19"));
@@ -502,9 +717,8 @@ public class MainActivity extends Activity {
         drawerAdapter = new AppGridAdapter(this, true);
         drawerGrid.setAdapter(drawerAdapter);
         drawerGrid.setOnItemClickListener((parent, view, position, id) -> {
-            AppItem item = drawerAdapter.getItem(position);
             drawerOverlay.setVisibility(View.GONE);
-            launchPackage(item.packageName);
+            launchPackage(drawerAdapter.getItem(position).packageName);
         });
         drawerGrid.setOnItemLongClickListener((parent, view, position, id) -> {
             AppItem item = drawerAdapter.getItem(position);
@@ -526,7 +740,7 @@ public class MainActivity extends Activity {
 
         frame.addView(drawerOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // NIGHT DIM OVERLAY (non-intercepting)
+        // 4. NIGHT DIM OVERLAY
         dimOverlay = new View(this);
         dimOverlay.setBackgroundColor(Color.parseColor("#88000000"));
         dimOverlay.setVisibility(View.GONE);
@@ -534,6 +748,251 @@ public class MainActivity extends Activity {
 
         setContentView(frame);
         refreshPinnedGrid();
+    }
+
+    private void pickGalleryFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQUEST_FOLDER);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "Pemilih folder tidak tersedia di perangkat", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void reloadGallery(boolean startNow) {
+        if (gallerySlider == null) return;
+        String uriStr = sp.getString(KEY_TREE_URI, null);
+        int sec = Math.max(3, sp.getInt(KEY_INTERVAL, 12));
+        new Thread(() -> {
+            List<Uri> imgs = new ArrayList<>();
+            if (uriStr != null) {
+                try {
+                    imgs = PhotoStore.listImages(this, Uri.parse(uriStr));
+                } catch (Exception ignored) {}
+            }
+            final List<Uri> finalImgs = imgs;
+            handler.post(() -> {
+                if (gallerySlider == null) return;
+                gallerySlider.stop();
+                gallerySlider.setPhotos(finalImgs, sec * 1000L);
+                if (startNow) gallerySlider.start();
+            });
+        }, "dock-gallery-scan").start();
+    }
+
+    private void refreshWeather(boolean resolveLocation) {
+        lastWeatherAttempt = System.currentTimeMillis();
+        final String city = sp.getString(KEY_CITY, "Jakarta");
+        final int gen = ++weatherGen;
+        handler.removeCallbacks(weatherTicker);
+
+        if (!resolveLocation && sp.contains(KEY_LAT) && sp.contains(KEY_LON)) {
+            try {
+                double lat = Double.parseDouble(sp.getString(KEY_LAT, "0"));
+                double lon = Double.parseDouble(sp.getString(KEY_LON, "0"));
+                fetchWeather(lat, lon, gen);
+                return;
+            } catch (NumberFormatException ignored) {}
+        }
+
+        WeatherService.geocode(city, (place, lat, lon, error) -> handler.post(() -> {
+            if (gen != weatherGen) return;
+            if (error != null) {
+                showWeatherError(error);
+                handler.postDelayed(weatherTicker, 60_000L);
+                return;
+            }
+            sp.edit()
+                .putString(KEY_LAT, String.valueOf(lat))
+                .putString(KEY_LON, String.valueOf(lon))
+                .putString(KEY_PLACE, place)
+                .apply();
+            fetchWeather(lat, lon, gen);
+        }));
+    }
+
+    private void fetchWeather(double lat, double lon, int gen) {
+        WeatherService.fetch(lat, lon, (weather, error) -> handler.post(() -> {
+            if (gen != weatherGen) return;
+            if (weather == null) {
+                showWeatherError(error);
+                handler.postDelayed(weatherTicker, 60_000L);
+                return;
+            }
+            bindWeather(weather);
+            handler.postDelayed(weatherTicker, WEATHER_REFRESH_MS);
+        }));
+    }
+
+    private void bindWeather(Weather w) {
+        String emoji = WeatherCodes.emoji(w.code, w.isDay);
+        String tempStr = Math.round(w.temperature) + "°";
+        if (tvWeatherIcon != null) tvWeatherIcon.setText(emoji);
+        if (tvWeatherTemp != null) tvWeatherTemp.setText(tempStr);
+        if (tvWeatherCond != null) tvWeatherCond.setText(WeatherCodes.label(w.code));
+        if (tvBarWeather != null) tvBarWeather.setText(emoji + " " + tempStr);
+
+        String place = sp.getString(KEY_PLACE, sp.getString(KEY_CITY, "Jakarta"));
+        String detail = place + " • Terasa " + Math.round(w.apparent) + "°"
+                + (w.humidity >= 0 ? (" • " + w.humidity + "%") : "")
+                + String.format(Locale.US, " • %.0f km/j", w.wind);
+        if (tvWeatherDetail != null) tvWeatherDetail.setText(detail);
+
+        int sr = parseTimeOfDay(w.sunrise, sp.getInt(KEY_SUNRISE, 6 * 60));
+        int ss = parseTimeOfDay(w.sunset, sp.getInt(KEY_SUNSET, 18 * 60));
+        SharedPreferences.Editor ed = sp.edit().putLong(KEY_LAST_WEATHER, w.fetchedAt);
+        if (sr != ss) {
+            ed.putInt(KEY_SUNRISE, sr).putInt(KEY_SUNSET, ss);
+            if (celestialView != null) celestialView.setSunTimes(sr, ss);
+        }
+        ed.apply();
+    }
+
+    private void showWeatherError(String err) {
+        if (tvWeatherIcon != null) tvWeatherIcon.setText("\u26A0\uFE0F");
+        if (tvWeatherCond != null) tvWeatherCond.setText("Cuaca: " + (err != null ? err : "Gagal"));
+    }
+
+    private static int parseTimeOfDay(String iso, int fallback) {
+        if (iso == null) return fallback;
+        int t = iso.indexOf('T');
+        if (t < 0 || iso.length() < t + 6) return fallback;
+        try {
+            int h = Integer.parseInt(iso.substring(t + 1, t + 3));
+            int m = Integer.parseInt(iso.substring(t + 4, t + 6));
+            return h * 60 + m;
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private void showDockSettingsDialog() {
+        final Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(20));
+        box.setBackground(cardBgBorder(0xF50F172A, 18, 0x44FFFFFF));
+
+        TextView title = new TextView(this);
+        title.setText("Pengaturan DockHome");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(19);
+        title.setTypeface(null, Typeface.BOLD);
+        box.addView(title);
+
+        TextView lCity = new TextView(this);
+        lCity.setText("Kota untuk Cuaca & Matahari/Bulan");
+        lCity.setTextColor(Color.parseColor("#94A3B8"));
+        lCity.setTextSize(12);
+        lCity.setPadding(0, dp(14), 0, dp(4));
+        box.addView(lCity);
+
+        final EditText etCity = new EditText(this);
+        etCity.setText(sp.getString(KEY_CITY, "Jakarta"));
+        etCity.setTextColor(Color.WHITE);
+        etCity.setSingleLine(true);
+        etCity.setBackground(cardBg(Color.parseColor("#1E293B"), 10));
+        etCity.setPadding(dp(12), dp(10), dp(12), dp(10));
+        box.addView(etCity);
+
+        TextView lInt = new TextView(this);
+        lInt.setText("Interval Slider Foto (detik)");
+        lInt.setTextColor(Color.parseColor("#94A3B8"));
+        lInt.setTextSize(12);
+        lInt.setPadding(0, dp(12), 0, dp(4));
+        box.addView(lInt);
+
+        final EditText etInt = new EditText(this);
+        etInt.setText(String.valueOf(sp.getInt(KEY_INTERVAL, 12)));
+        etInt.setTextColor(Color.WHITE);
+        etInt.setSingleLine(true);
+        etInt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etInt.setBackground(cardBg(Color.parseColor("#1E293B"), 10));
+        etInt.setPadding(dp(12), dp(10), dp(12), dp(10));
+        box.addView(etInt);
+
+        Button btnFolder = new Button(this);
+        btnFolder.setText(sp.contains(KEY_TREE_URI) ? "Ganti Folder Galeri Foto" : "Pilih Folder Galeri Foto");
+        btnFolder.setAllCaps(false);
+        btnFolder.setTextColor(Color.WHITE);
+        btnFolder.setBackground(cardBg(Color.parseColor("#1E293B"), 10));
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        fLp.topMargin = dp(14);
+        btnFolder.setOnClickListener(v -> {
+            dialog.dismiss();
+            pickGalleryFolder();
+        });
+        box.addView(btnFolder, fLp);
+
+        Button btnSysSettings = new Button(this);
+        btnSysSettings.setText("Buka Pengaturan Android");
+        btnSysSettings.setAllCaps(false);
+        btnSysSettings.setTextColor(Color.parseColor("#38BDF8"));
+        btnSysSettings.setBackground(cardBg(Color.parseColor("#1E293B"), 10));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        sLp.topMargin = dp(8);
+        btnSysSettings.setOnClickListener(v -> {
+            dialog.dismiss();
+            try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (Exception ignored) {}
+        });
+        box.addView(btnSysSettings, sLp);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+        actions.setPadding(0, dp(16), 0, 0);
+
+        Button btnCancel = new Button(this);
+        btnCancel.setText("Batal");
+        btnCancel.setAllCaps(false);
+        btnCancel.setTextColor(Color.WHITE);
+        btnCancel.setBackground(cardBg(Color.parseColor("#334155"), 10));
+        btnCancel.setOnClickListener(v -> dialog.dismiss());
+
+        Button btnSave = new Button(this);
+        btnSave.setText("Simpan");
+        btnSave.setAllCaps(false);
+        btnSave.setTextColor(Color.parseColor("#0B1220"));
+        btnSave.setBackground(cardBg(Color.parseColor("#10B981"), 10));
+        btnSave.setOnClickListener(v -> {
+            String city = etCity.getText().toString().trim();
+            if (city.isEmpty()) city = "Jakarta";
+            int sec = 12;
+            try { sec = Integer.parseInt(etInt.getText().toString().trim()); } catch (Exception ignored) {}
+            sec = Math.max(3, Math.min(600, sec));
+            sp.edit()
+                .putString(KEY_CITY, city)
+                .putInt(KEY_INTERVAL, sec)
+                .remove(KEY_LAT)
+                .remove(KEY_LON)
+                .apply();
+            dialog.dismiss();
+            reloadGallery(true);
+            refreshWeather(true);
+            Toast.makeText(this, "Pengaturan disimpan", Toast.LENGTH_SHORT).show();
+        });
+
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+        cLp.rightMargin = dp(8);
+        actions.addView(btnCancel, cLp);
+        actions.addView(btnSave, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+        box.addView(actions);
+
+        dialog.setContentView(box);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
+        dialog.show();
+        if (w != null) {
+            int maxW = Math.min(dp(440), (int) (getResources().getDisplayMetrics().widthPixels * 0.88f));
+            w.setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
     }
 
     private void applyDockWindowFlags() {
@@ -547,18 +1006,16 @@ public class MainActivity extends Activity {
         lp.screenBrightness = nightDim ? 0.05f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
         getWindow().setAttributes(lp);
 
-        if (dimOverlay != null) {
-            dimOverlay.setVisibility(nightDim ? View.VISIBLE : View.GONE);
-        }
+        if (dimOverlay != null) dimOverlay.setVisibility(nightDim ? View.VISIBLE : View.GONE);
         if (btnAwake != null) {
             btnAwake.setText(stayAwake ? "Awake: ON" : "Awake: OFF");
             btnAwake.setTextColor(stayAwake ? Color.parseColor("#0B1220") : Color.WHITE);
-            btnAwake.setBackground(cardBg(Color.parseColor(stayAwake ? "#10B981" : "#1E293B"), 12));
+            btnAwake.setBackground(cardBg(Color.parseColor(stayAwake ? "#10B981" : "#1E293B"), 10));
         }
         if (btnDim != null) {
             btnDim.setText(nightDim ? "Redup: ON" : "Redup: OFF");
             btnDim.setTextColor(nightDim ? Color.parseColor("#0B1220") : Color.WHITE);
-            btnDim.setBackground(cardBg(Color.parseColor(nightDim ? "#F59E0B" : "#1E293B"), 12));
+            btnDim.setBackground(cardBg(Color.parseColor(nightDim ? "#F59E0B" : "#1E293B"), 10));
         }
         if (tvBarFlags != null) {
             StringBuilder sb = new StringBuilder();
@@ -570,6 +1027,7 @@ public class MainActivity extends Activity {
     }
 
     private void openDrawer() {
+        loadApps();
         etSearch.setText("");
         drawerAdapter.setItems(allApps);
         drawerOverlay.setVisibility(View.VISIBLE);
@@ -583,9 +1041,7 @@ public class MainActivity extends Activity {
         }
         List<AppItem> filtered = new ArrayList<>();
         for (AppItem a : allApps) {
-            if (a.label.toLowerCase(Locale.getDefault()).contains(query)) {
-                filtered.add(a);
-            }
+            if (a.label.toLowerCase(Locale.getDefault()).contains(query)) filtered.add(a);
         }
         drawerAdapter.setItems(filtered);
     }
@@ -594,9 +1050,7 @@ public class MainActivity extends Activity {
         if (pinnedAdapter == null) return;
         List<AppItem> list = new ArrayList<>();
         for (AppItem a : allApps) {
-            if (pinnedPackages.contains(a.packageName)) {
-                list.add(a);
-            }
+            if (pinnedPackages.contains(a.packageName)) list.add(a);
         }
         pinnedAdapter.setItems(list);
     }
@@ -624,8 +1078,7 @@ public class MainActivity extends Activity {
                             int level = WifiManager.calculateSignalLevel(wi.getRssi(), 4);
                             String ssid = wi.getSSID();
                             if (ssid != null && !ssid.equals("<unknown ssid>")) {
-                                ssid = ssid.replace("\"", "");
-                                return "Wi-Fi " + ssid + " (" + (level + 1) + "/4)";
+                                return "Wi-Fi " + ssid.replace("\"", "") + " (" + (level + 1) + "/4)";
                             }
                             return "Wi-Fi (" + (level + 1) + "/4)";
                         }
@@ -645,23 +1098,19 @@ public class MainActivity extends Activity {
         String tStr = timeFmt.format(now);
         tvClock.setText(tStr);
         tvDate.setText(dateFmt.format(now));
-        if (tvBarCenter != null) {
-            tvBarCenter.setText(tStr + "  •  " + shortDateFmt.format(now));
-        }
+        if (tvBarCenter != null) tvBarCenter.setText(tStr + "  •  " + shortDateFmt.format(now));
         if (tvBarNet != null) {
             String net = readNetworkLabel();
             tvBarNet.setText(net);
             tvBarNet.setTextColor(Color.parseColor("Offline".equals(net) ? "#64748B" : "#38BDF8"));
         }
 
-        // Subtle anti-burn-in shift every minute
         burnInTick++;
         if (burnInTick % 12 == 0) {
-            int shift = ((burnInTick / 12) % 3) - 1; // -1, 0, +1
+            int shift = ((burnInTick / 12) % 3) - 1;
             tvClock.setTranslationX(dp(shift * 2));
         }
 
-        // Try reading BattGuard shared JSON first
         boolean loadedFromBattGuard = false;
         try {
             File f = new File(SHARED_STATE_PATH);
@@ -683,15 +1132,14 @@ public class MainActivity extends Activity {
                     int lower = obj.optInt("lower", 40);
                     String label = obj.optString("stateLabel", "");
 
-                    tvBattPct.setText(cap + "%");
                     int battCol = Color.parseColor(slate == 1 ? "#F59E0B" : (plugged ? "#10B981" : "#38BDF8"));
+                    tvBattPct.setText(cap + "%");
                     tvBattPct.setTextColor(battCol);
                     tvBattStatus.setText(label);
                     tvBattMeta.setText(String.format(Locale.US, "%.1f°C • %d mV • Batas %d%%-%d%%", tempC, voltMv, lower, upper));
                     if (tvBarTemp != null) tvBarTemp.setText(String.format(Locale.US, "%.1f°C", tempC));
                     if (tvBarBatt != null) {
-                        String icon = slate == 1 ? "HOLD " : (plugged ? "CHG " : "BAT ");
-                        tvBarBatt.setText(icon + cap + "%");
+                        tvBarBatt.setText((slate == 1 ? "HOLD " : (plugged ? "CHG " : "BAT ")) + cap + "%");
                         tvBarBatt.setTextColor(battCol);
                     }
                     loadedFromBattGuard = true;
@@ -709,8 +1157,8 @@ public class MainActivity extends Activity {
                 float tempC = batt.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
                 int volt = batt.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
 
-                tvBattPct.setText(pct + "%");
                 int battCol = Color.parseColor(plugged != 0 ? "#10B981" : "#38BDF8");
+                tvBattPct.setText(pct + "%");
                 tvBattPct.setTextColor(battCol);
                 tvBattStatus.setText(plugged != 0 ? "Terhubung Charger" : "Tidak Terhubung Charger");
                 tvBattMeta.setText(String.format(Locale.US, "%.1f°C • %d mV • Ketuk buka BattGuard", tempC, volt));
