@@ -46,6 +46,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridView;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -98,7 +99,8 @@ public class MainActivity extends Activity {
     private TextView tvGalleryHint, tvGalleryCount;
     private LinearLayout mediaCard;
     private ImageView ivMediaArt;
-    private TextView tvMediaTitle, tvMediaArtist, btnMediaPlayPause;
+    private TextView tvMediaTitle, tvMediaArtist;
+    private ImageButton btnMediaPlayPause;
     private AudioVisualizerView audioVisualizer;
     private MediaController activeMediaController;
     private DockMediaListenerService.NotifMedia activeKdeNotif;
@@ -543,9 +545,9 @@ public class MainActivity extends Activity {
         mediaText.addView(tvMediaArtist);
         mediaTop.addView(mediaText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnPrev = makeMediaBtn("\u23EE", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
-        btnMediaPlayPause = makeMediaBtn("\u23F8", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
-        TextView btnNext = makeMediaBtn("\u23ED", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_NEXT));
+        ImageButton btnPrev = makeMediaIconBtn(R.drawable.ic_media_prev, 34, "#1E293B", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
+        btnMediaPlayPause = makeMediaIconBtn(R.drawable.ic_media_pause, 38, "#38BDF8", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        ImageButton btnNext = makeMediaIconBtn(R.drawable.ic_media_next, 34, "#1E293B", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_NEXT));
         mediaTop.addView(btnPrev);
         mediaTop.addView(btnMediaPlayPause);
         mediaTop.addView(btnNext);
@@ -832,18 +834,18 @@ public class MainActivity extends Activity {
         refreshPinnedGrid();
     }
 
-    private TextView makeMediaBtn(String symbol, View.OnClickListener listener) {
-        TextView tv = new TextView(this);
-        tv.setText(symbol);
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(15);
-        tv.setGravity(Gravity.CENTER);
-        tv.setBackground(cardBg(Color.parseColor("#1E293B"), 8));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(30));
-        lp.leftMargin = dp(4);
-        tv.setLayoutParams(lp);
-        tv.setOnClickListener(listener);
-        return tv;
+    private ImageButton makeMediaIconBtn(int drawableRes, int sizeDp, String bgHex, View.OnClickListener listener) {
+        ImageButton btn = new ImageButton(this);
+        btn.setImageResource(drawableRes);
+        btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int pad = dp(sizeDp >= 38 ? 8 : 7);
+        btn.setPadding(pad, pad, pad, pad);
+        btn.setBackground(cardBg(Color.parseColor(bgHex), sizeDp / 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
+        lp.leftMargin = dp(6);
+        btn.setLayoutParams(lp);
+        btn.setOnClickListener(listener);
+        return btn;
     }
 
     private void sendMediaAction(int keyCode) {
@@ -952,8 +954,15 @@ public class MainActivity extends Activity {
             tvMediaTitle.setText((title != null && !title.isEmpty()) ? title : (isKde ? "KDE Connect" : "Sedang Memutar"));
             String sub = (artist != null && !artist.isEmpty()) ? artist : playingCtrl.getPackageName();
             tvMediaArtist.setText(isKde ? ("KDE Connect • " + sub) : sub);
-            if (art != null) ivMediaArt.setImageBitmap(art);
-            else ivMediaArt.setImageDrawable(null);
+            if (art != null) {
+                ivMediaArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                ivMediaArt.setPadding(0, 0, 0, 0);
+                ivMediaArt.setImageBitmap(art);
+            } else {
+                ivMediaArt.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                ivMediaArt.setPadding(dp(8), dp(8), dp(8), dp(8));
+                ivMediaArt.setImageResource(R.drawable.ic_music_note);
+            }
         } else if (kdeNotif != null) {
             isPlayingNow = kdeNotif.isPlaying;
             tvMediaTitle.setText(kdeNotif.title);
@@ -961,16 +970,25 @@ public class MainActivity extends Activity {
                     ? (kdeNotif.device + " • " + kdeNotif.artist)
                     : kdeNotif.device;
             tvMediaArtist.setText(sub);
-            if (kdeNotif.art != null) ivMediaArt.setImageBitmap(kdeNotif.art);
-            else ivMediaArt.setImageDrawable(null);
+            if (kdeNotif.art != null) {
+                ivMediaArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                ivMediaArt.setPadding(0, 0, 0, 0);
+                ivMediaArt.setImageBitmap(kdeNotif.art);
+            } else {
+                ivMediaArt.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                ivMediaArt.setPadding(dp(8), dp(8), dp(8), dp(8));
+                ivMediaArt.setImageResource(R.drawable.ic_music_note);
+            }
         } else {
             tvMediaTitle.setText("Audio Sedang Diputar");
             tvMediaArtist.setText("Real-time Equalizer");
-            ivMediaArt.setImageDrawable(null);
+            ivMediaArt.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            ivMediaArt.setPadding(dp(8), dp(8), dp(8), dp(8));
+            ivMediaArt.setImageResource(R.drawable.ic_music_note);
         }
 
         if (btnMediaPlayPause != null) {
-            btnMediaPlayPause.setText(isPlayingNow ? "\u23F8" : "\u25B6");
+            btnMediaPlayPause.setImageResource(isPlayingNow ? R.drawable.ic_media_pause : R.drawable.ic_media_play);
         }
 
         if (mediaCard.getVisibility() != View.VISIBLE) {
