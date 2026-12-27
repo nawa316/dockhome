@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
     private TextView tvGalleryHint, tvGalleryCount;
     private LinearLayout mediaCard;
     private ImageView ivMediaArt;
-    private TextView tvMediaTitle, tvMediaArtist;
+    private TextView tvMediaTitle, tvMediaArtist, btnMediaPlayPause;
     private AudioVisualizerView audioVisualizer;
     private MediaController activeMediaController;
     private DockMediaListenerService.NotifMedia activeKdeNotif;
@@ -544,10 +544,10 @@ public class MainActivity extends Activity {
         mediaTop.addView(mediaText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnPrev = makeMediaBtn("\u23EE", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
-        TextView btnPause = makeMediaBtn("\u23F8", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        btnMediaPlayPause = makeMediaBtn("\u23F8", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
         TextView btnNext = makeMediaBtn("\u23ED", v -> sendMediaAction(KeyEvent.KEYCODE_MEDIA_NEXT));
         mediaTop.addView(btnPrev);
-        mediaTop.addView(btnPause);
+        mediaTop.addView(btnMediaPlayPause);
         mediaTop.addView(btnNext);
         mediaCard.addView(mediaTop);
 
@@ -906,7 +906,7 @@ public class MainActivity extends Activity {
             // Notification listener permission not granted yet
         } catch (Exception ignored) {}
 
-        // Fallback: check KDE Connect MPRIS media notification directly
+        // Check KDE Connect MPRIS notification (works even when MediaSessionManager has no active session)
         if (playingCtrl == null) {
             kdeNotif = DockMediaListenerService.findKdeConnectNotification();
             if (kdeNotif != null && kdeNotif.token != null) {
@@ -916,9 +916,6 @@ public class MainActivity extends Activity {
                     if (ps != null && (ps.getState() == PlaybackState.STATE_PLAYING
                             || ps.getState() == PlaybackState.STATE_BUFFERING)) {
                         playingCtrl = mc;
-                    } else if (ps != null) {
-                        // KDE Connect is paused -> hide panel as requested
-                        kdeNotif = null;
                     }
                 } catch (Exception ignored) {}
             }
@@ -941,6 +938,7 @@ public class MainActivity extends Activity {
             return;
         }
 
+        boolean isPlayingNow = true;
         if (playingCtrl != null) {
             MediaMetadata meta = playingCtrl.getMetadata();
             String title = meta != null ? meta.getString(MediaMetadata.METADATA_KEY_TITLE) : null;
@@ -957,14 +955,22 @@ public class MainActivity extends Activity {
             if (art != null) ivMediaArt.setImageBitmap(art);
             else ivMediaArt.setImageDrawable(null);
         } else if (kdeNotif != null) {
+            isPlayingNow = kdeNotif.isPlaying;
             tvMediaTitle.setText(kdeNotif.title);
-            tvMediaArtist.setText("KDE Connect • " + kdeNotif.artist);
+            String sub = !kdeNotif.artist.isEmpty()
+                    ? (kdeNotif.device + " • " + kdeNotif.artist)
+                    : kdeNotif.device;
+            tvMediaArtist.setText(sub);
             if (kdeNotif.art != null) ivMediaArt.setImageBitmap(kdeNotif.art);
             else ivMediaArt.setImageDrawable(null);
         } else {
             tvMediaTitle.setText("Audio Sedang Diputar");
             tvMediaArtist.setText("Real-time Equalizer");
             ivMediaArt.setImageDrawable(null);
+        }
+
+        if (btnMediaPlayPause != null) {
+            btnMediaPlayPause.setText(isPlayingNow ? "\u23F8" : "\u25B6");
         }
 
         if (mediaCard.getVisibility() != View.VISIBLE) {
