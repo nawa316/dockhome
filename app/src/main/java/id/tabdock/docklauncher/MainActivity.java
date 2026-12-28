@@ -86,7 +86,9 @@ public class MainActivity extends Activity {
     private static final String KEY_INTERVAL = "gallery_interval_sec";
 
     private static final String BATTGUARD_PKG = "id.tabdock.battguard";
+    private static final String BTAUDIORX_PKG = "id.tabdock.btaudiorx";
     private static final String SHARED_STATE_PATH = "/data/local/tmp/battguard_state.json";
+    private static final String BTRX_STATE_PATH = "/data/local/tmp/btaudiorx_state.json";
 
     private SharedPreferences sp;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -296,7 +298,7 @@ public class MainActivity extends Activity {
             pinnedPackages.addAll(saved);
         } else {
             String[] defaults = {
-                BATTGUARD_PKG, "com.topjohnwu.magisk", "com.android.settings",
+                BATTGUARD_PKG, BTAUDIORX_PKG, "com.topjohnwu.magisk", "com.android.settings",
                 "mark.via.gp", "com.adilhanney.saber", "com.limelight",
                 "org.kde.kdeconnect_tp", "com.termux"
             };
@@ -925,7 +927,27 @@ public class MainActivity extends Activity {
 
         AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         boolean localAudioActive = (am != null && am.isMusicActive());
-        boolean anyPlaying = (playingCtrl != null) || (kdeNotif != null) || localAudioActive;
+
+        // Check BT Audio Rx (A2DP Sink) shared state
+        boolean btRxEnabled = false;
+        boolean btRxPlaying = false;
+        String btRxDevice = "";
+        try {
+            File bf = new File(BTRX_STATE_PATH);
+            if (bf.exists() && bf.canRead()) {
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(new FileReader(bf))) {
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                }
+                JSONObject bobj = new JSONObject(sb.toString());
+                btRxEnabled = bobj.optBoolean("enabled", false);
+                btRxPlaying = btRxEnabled && bobj.optBoolean("playing", false);
+                btRxDevice = bobj.optString("device", "");
+            }
+        } catch (Exception ignored) {}
+
+        boolean anyPlaying = (playingCtrl != null) || (kdeNotif != null) || localAudioActive || btRxPlaying;
 
         activeMediaController = playingCtrl;
         activeKdeNotif = kdeNotif;
@@ -953,7 +975,7 @@ public class MainActivity extends Activity {
             boolean isKde = "org.kde.kdeconnect_tp".equals(playingCtrl.getPackageName());
             tvMediaTitle.setText((title != null && !title.isEmpty()) ? title : (isKde ? "KDE Connect" : "Sedang Memutar"));
             String sub = (artist != null && !artist.isEmpty()) ? artist : playingCtrl.getPackageName();
-            tvMediaArtist.setText(isKde ? ("KDE Connect • " + sub) : sub);
+            tvMediaArtist.setText(isKde ? ((btRxEnabled ? "BT Audio • " : "KDE Connect • ") + sub) : sub);
             if (art != null) {
                 ivMediaArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 ivMediaArt.setPadding(0, 0, 0, 0);
@@ -964,11 +986,10 @@ public class MainActivity extends Activity {
                 ivMediaArt.setImageResource(R.drawable.ic_music_note);
             }
         } else if (kdeNotif != null) {
-            isPlayingNow = kdeNotif.isPlaying;
+            isPlayingNow = kdeNotif.isPlaying || btRxPlaying || localAudioActive;
             tvMediaTitle.setText(kdeNotif.title);
-            String sub = !kdeNotif.artist.isEmpty()
-                    ? (kdeNotif.device + " • " + kdeNotif.artist)
-                    : kdeNotif.device;
+            String prefix = btRxEnabled ? "BT Audio" : kdeNotif.device;
+            String sub = !kdeNotif.artist.isEmpty() ? (prefix + " • " + kdeNotif.artist) : prefix;
             tvMediaArtist.setText(sub);
             if (kdeNotif.art != null) {
                 ivMediaArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -979,6 +1000,12 @@ public class MainActivity extends Activity {
                 ivMediaArt.setPadding(dp(8), dp(8), dp(8), dp(8));
                 ivMediaArt.setImageResource(R.drawable.ic_music_note);
             }
+        } else if (btRxPlaying) {
+            tvMediaTitle.setText(!btRxDevice.isEmpty() ? btRxDevice : "Bluetooth Audio");
+            tvMediaArtist.setText("BT Audio Receiver (A2DP Sink)");
+            ivMediaArt.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            ivMediaArt.setPadding(dp(8), dp(8), dp(8), dp(8));
+            ivMediaArt.setImageResource(R.drawable.ic_music_note);
         } else {
             tvMediaTitle.setText("Audio Sedang Diputar");
             tvMediaArtist.setText("Real-time Equalizer");
@@ -995,11 +1022,12 @@ public class MainActivity extends Activity {
             mediaCard.setVisibility(View.VISIBLE);
         }
         if (audioVisualizer != null) {
-            if (localAudioActive) {
+            // Show real-time FFT Equalizer whenever audio is playing out of tablet speakers
+            // (local playback OR incoming Bluetooth A2DP Sink audio!)
+            if (localAudioActive || btRxPlaying || (btRxEnabled && isPlayingNow)) {
                 audioVisualizer.setVisibility(View.VISIBLE);
                 audioVisualizer.startCapture();
             } else {
-                // Remote playback (e.g. KDE Connect on PC): no local speaker audio to FFT
                 audioVisualizer.stopCapture();
                 audioVisualizer.setVisibility(View.GONE);
             }
