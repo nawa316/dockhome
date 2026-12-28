@@ -556,7 +556,7 @@ public class MainActivity extends Activity {
         mediaCard.addView(mediaTop);
 
         audioVisualizer = new AudioVisualizerView(this);
-        LinearLayout.LayoutParams vizLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28));
+        LinearLayout.LayoutParams vizLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
         vizLp.topMargin = dp(8);
         mediaCard.addView(audioVisualizer, vizLp);
 
