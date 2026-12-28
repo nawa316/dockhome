@@ -98,6 +98,8 @@ public class MainActivity extends Activity {
     private TextView tvClock, tvDate, tvBattPct, tvBattStatus, tvBattMeta;
     private TextView tvBarNet, tvBarFlags, tvBarCenter, tvBarWeather, tvBarTemp, tvBarBatt;
     private TextView tvWeatherIcon, tvWeatherTemp, tvWeatherCond, tvWeatherDetail;
+    private View weatherForecastDivider;
+    private LinearLayout weatherForecastRow;
     private TextView tvGalleryHint, tvGalleryCount;
     private LinearLayout mediaCard;
     private ImageView ivMediaArt;
@@ -448,10 +450,9 @@ public class MainActivity extends Activity {
         }
         infoCol.addView(clockCard);
 
-        // Weather Card (Open-Meteo)
+        // Weather Card (Open-Meteo: current + 5-day forecast)
         LinearLayout weatherCard = new LinearLayout(this);
-        weatherCard.setOrientation(LinearLayout.HORIZONTAL);
-        weatherCard.setGravity(Gravity.CENTER_VERTICAL);
+        weatherCard.setOrientation(LinearLayout.VERTICAL);
         weatherCard.setBackground(cardBgBorder(Color.parseColor("#0F172A"), 16, Color.parseColor("#1E293B")));
         weatherCard.setPadding(dp(14), dp(10), dp(14), dp(10));
         weatherCard.setOnClickListener(v -> {
@@ -463,12 +464,16 @@ public class MainActivity extends Activity {
             return true;
         });
 
+        LinearLayout weatherCurrentRow = new LinearLayout(this);
+        weatherCurrentRow.setOrientation(LinearLayout.HORIZONTAL);
+        weatherCurrentRow.setGravity(Gravity.CENTER_VERTICAL);
+
         tvWeatherIcon = new TextView(this);
         tvWeatherIcon.setText("\u23F3");
         tvWeatherIcon.setTextSize(28);
         LinearLayout.LayoutParams wiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         wiLp.rightMargin = dp(10);
-        weatherCard.addView(tvWeatherIcon, wiLp);
+        weatherCurrentRow.addView(tvWeatherIcon, wiLp);
 
         LinearLayout wText = new LinearLayout(this);
         wText.setOrientation(LinearLayout.VERTICAL);
@@ -503,7 +508,23 @@ public class MainActivity extends Activity {
         tvWeatherDetail.setEllipsize(TextUtils.TruncateAt.END);
         wText.addView(tvWeatherDetail);
 
-        weatherCard.addView(wText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        weatherCurrentRow.addView(wText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        weatherCard.addView(weatherCurrentRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        weatherForecastDivider = new View(this);
+        weatherForecastDivider.setBackgroundColor(Color.parseColor("#1E293B"));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.topMargin = dp(8);
+        divLp.bottomMargin = dp(6);
+        weatherForecastDivider.setVisibility(View.GONE);
+        weatherCard.addView(weatherForecastDivider, divLp);
+
+        weatherForecastRow = new LinearLayout(this);
+        weatherForecastRow.setOrientation(LinearLayout.HORIZONTAL);
+        weatherForecastRow.setGravity(Gravity.CENTER);
+        weatherForecastRow.setVisibility(View.GONE);
+        weatherCard.addView(weatherForecastRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         LinearLayout.LayoutParams wCardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         wCardLp.topMargin = dp(10);
         infoCol.addView(weatherCard, wCardLp);
@@ -1125,6 +1146,8 @@ public class MainActivity extends Activity {
                 + String.format(Locale.US, " • %.0f km/j", w.wind);
         if (tvWeatherDetail != null) tvWeatherDetail.setText(detail);
 
+        bindForecast(w);
+
         int sr = parseTimeOfDay(w.sunrise, sp.getInt(KEY_SUNRISE, 6 * 60));
         int ss = parseTimeOfDay(w.sunset, sp.getInt(KEY_SUNSET, 18 * 60));
         SharedPreferences.Editor ed = sp.edit().putLong(KEY_LAST_WEATHER, w.fetchedAt);
@@ -1133,6 +1156,76 @@ public class MainActivity extends Activity {
             if (celestialView != null) celestialView.setSunTimes(sr, ss);
         }
         ed.apply();
+    }
+
+    private void bindForecast(Weather w) {
+        if (weatherForecastRow == null || weatherForecastDivider == null) return;
+        weatherForecastRow.removeAllViews();
+        if (w == null || w.forecast == null || w.forecast.isEmpty()) {
+            weatherForecastDivider.setVisibility(View.GONE);
+            weatherForecastRow.setVisibility(View.GONE);
+            return;
+        }
+        weatherForecastDivider.setVisibility(View.VISIBLE);
+        weatherForecastRow.setVisibility(View.VISIBLE);
+
+        int count = Math.min(5, w.forecast.size());
+        for (int i = 0; i < count; i++) {
+            Weather.DailyForecast df = w.forecast.get(i);
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setGravity(Gravity.CENTER_HORIZONTAL);
+            col.setPadding(dp(2), dp(2), dp(2), dp(2));
+
+            TextView tvDay = new TextView(this);
+            tvDay.setText(formatForecastDay(df.date, i));
+            tvDay.setTextColor(Color.parseColor("#94A3B8"));
+            tvDay.setTextSize(10);
+            tvDay.setTypeface(null, Typeface.BOLD);
+            tvDay.setGravity(Gravity.CENTER);
+            col.addView(tvDay);
+
+            TextView tvIcon = new TextView(this);
+            tvIcon.setText(WeatherCodes.emoji(df.code, true));
+            tvIcon.setTextSize(16);
+            tvIcon.setGravity(Gravity.CENTER);
+            col.addView(tvIcon);
+
+            TextView tvTemp = new TextView(this);
+            tvTemp.setText(Math.round(df.tempMax) + "°/" + Math.round(df.tempMin) + "°");
+            tvTemp.setTextColor(Color.parseColor("#E2E8F0"));
+            tvTemp.setTextSize(10);
+            tvTemp.setTypeface(null, Typeface.BOLD);
+            tvTemp.setGravity(Gravity.CENTER);
+            col.addView(tvTemp);
+
+            if (df.rainProb > 0) {
+                TextView tvRain = new TextView(this);
+                tvRain.setText("\uD83D\uDCA7" + df.rainProb + "%");
+                tvRain.setTextColor(Color.parseColor("#38BDF8"));
+                tvRain.setTextSize(9);
+                tvRain.setGravity(Gravity.CENTER);
+                col.addView(tvRain);
+            }
+
+            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            weatherForecastRow.addView(col, colLp);
+        }
+    }
+
+    private String formatForecastDay(String yyyyMmDd, int idx) {
+        if (idx == 0) return "Besok";
+        try {
+            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            java.util.Date d = sdf.parse(yyyyMmDd);
+            if (d != null) {
+                java.util.Calendar cal = java.util.Calendar.getInstance();
+                cal.setTime(d);
+                String[] days = {"Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"};
+                return days[cal.get(java.util.Calendar.DAY_OF_WEEK) - 1];
+            }
+        } catch (Exception ignored) {}
+        return "+" + (idx + 1) + "h";
     }
 
     private void showWeatherError(String err) {

@@ -63,7 +63,8 @@ public final class WeatherService {
                                 + "latitude=%.4f&longitude=%.4f"
                                 + "&current=temperature_2m,relative_humidity_2m,"
                                 + "apparent_temperature,is_day,weather_code,wind_speed_10m"
-                                + "&daily=sunrise,sunset&forecast_days=1"
+                                + "&daily=sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                                + "&forecast_days=6"
                                 + "&timezone=auto",
                         lat, lon);
                 JSONObject root = new JSONObject(download(url));
@@ -84,6 +85,25 @@ public final class WeatherService {
                     JSONArray ss = daily.optJSONArray("sunset");
                     if (sr != null && sr.length() > 0) w.sunrise = sr.optString(0, "");
                     if (ss != null && ss.length() > 0) w.sunset = ss.optString(0, "");
+
+                    JSONArray dates = daily.optJSONArray("time");
+                    JSONArray codes = daily.optJSONArray("weather_code");
+                    JSONArray tMax = daily.optJSONArray("temperature_2m_max");
+                    JSONArray tMin = daily.optJSONArray("temperature_2m_min");
+                    JSONArray rain = daily.optJSONArray("precipitation_probability_max");
+                    if (dates != null && codes != null && tMax != null && tMin != null) {
+                        int count = Math.min(dates.length(), Math.min(codes.length(), Math.min(tMax.length(), tMin.length())));
+                        // Start from index 1 (tomorrow) up to 5 days ahead
+                        for (int i = 1; i < count && w.forecast.size() < 5; i++) {
+                            Weather.DailyForecast df = new Weather.DailyForecast();
+                            df.date = dates.optString(i, "");
+                            df.code = codes.optInt(i, -1);
+                            df.tempMax = tMax.optDouble(i, 0);
+                            df.tempMin = tMin.optDouble(i, 0);
+                            df.rainProb = (rain != null && i < rain.length() && !rain.isNull(i)) ? rain.optInt(i, -1) : -1;
+                            w.forecast.add(df);
+                        }
+                    }
                 }
                 callback.onResult(w, null);
             } catch (Exception e) {
